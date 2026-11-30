@@ -51,6 +51,8 @@ def generate(args):
     titles = json.loads(args.titles.read_text()) if args.titles.is_file() else {}
     for _, entries in items:
         for entry in entries:
+            if entry['ext'] == 'typ':
+                raise ValueError(f"{entry['path']} はTypst原稿です。make typst で組版してください")
             if entry['path'] in titles:
                 entry['title'] = _literal_text(titles[entry['path']])
                 entry['literal'] = True

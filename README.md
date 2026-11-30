@@ -13,6 +13,23 @@ make pdf
 
 PDF は `build/library.pdf` に生成されます。通常ビルドは目次のページ番号が安定するまで組版します。`make test_pdf` は前回の目次を使う簡易ビルドです。初回は通常ビルドと同じ動作になります。`make test_pdf TOC=path/to/sample.toc` で手元の目次も指定できます。`make stat` は原稿ごとの分量、`make tex` は組版用ソースを出力します。main の更新時に GitHub Releases からPDFをダウンロードできます。
 
+### Typstで組む
+
+```sh
+make image-typst
+make typst
+```
+
+`build/library-typst.pdf` と、同じ冊子を再コンパイルできる `build/library-typst.typ` を生成します。本文の圧縮と2文字の行頭ハッシュは共通です。目次のページ番号はTypstが本文から求めます。字幅や改段位置を見比べるときは、同じ原稿で `make pdf` も実行してください。余白は両方式とも `CONFIG_FILE` で選べます。
+
+表や数式の原稿には `.typ` を使えます。既存の `.tex` とMarkdownの表もビルド時にTypstへ変換します。変換した原稿を単独で編集する場合は、同じDockerイメージで次のように書き出します。
+
+```sh
+make migrate-typst INPUT=src/17_mincostflow/selection_problem.md OUTPUT=build/selection_problem.typ
+```
+
+変換にはPandoc 3.14を使用しています。表の罫線、リストのマーク、改段、数式も移行対象です。独自のTeX命令で変換できないものはビルド時にエラーになります。ネイティブ環境ではPython、Pygments、Pandoc、Typst 0.15.1、Source Code Pro、原ノ味フォントを用意して `python3 booklet/build_typst.py` を実行してください。
+
 ## 原稿を編集する
 
 `src/<章>/<ファイル>` を直接編集してください。章と項目はファイル名順です。末尾が `ignore` の章と原稿は掲載対象から外れます。見出しは `titles.json` またはファイル内の `==HEADER==` と `==CONTENT==` の間の `title:` で指定できます。`titles.json` の見出しはプレーンテキストです。対応するコード本文でも `@` はそのまま印刷されます。

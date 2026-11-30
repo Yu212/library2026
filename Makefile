@@ -16,3 +16,13 @@ stat:
 	python3 booklet/build.py --stat
 clean:
 	rm -rf build
+
+.PHONY: image-typst typst migrate-typst
+TYPST_IMAGE_TAG ?= library2026-typst:local
+TYPST_RUN = docker run --rm --network=none --user "$(shell id -u):$(shell id -g)" -e HOME=/tmp -v "$(CURDIR):/book" -w /book $(TYPST_IMAGE_TAG)
+image-typst:
+	docker build $(DOCKER_BUILD_FLAGS) -f Dockerfile.typst -t $(TYPST_IMAGE_TAG) .
+typst:
+	$(TYPST_RUN) python3 booklet/build_typst.py --config "$(CONFIG_FILE)"
+migrate-typst:
+	$(TYPST_RUN) python3 booklet/migrate_typst.py "$(INPUT)" "$(OUTPUT)"

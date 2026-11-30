@@ -112,7 +112,7 @@ def _entry(path: Path, root: Path) -> dict:
         "literal": bool(options.get("literal")),
         "ext": ext,
         "lines": lines,
-        "hashes": [] if ext == "tex" else [_line_hash(line) for line in lines],
+        "hashes": [] if ext in ("tex", "typ") else [_line_hash(line) for line in lines],
     }
 
 
