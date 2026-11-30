@@ -10,7 +10,7 @@ import tempfile
 import unicodedata
 
 from manuscript import markdown
-from reader import sections, statistics
+from reader import C_EXTENSIONS, sections, statistics
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULTS = dict(header="library", top_margin="15mm", bottom_margin="5mm",
@@ -70,6 +70,10 @@ def segment(color, value, wide):
 
 
 def wrap_code(parts, width, label):
+    if not parts:
+        # 行末のバックスラッシュに続く空行も紙面に1行残す。
+        yield f"#code-row({string(label)}, {HASH_WIDTH:.3f}pt, false, false)[]"
+        return
     chars = []
     for color, part in parts:
         for ch in part:
@@ -160,7 +164,7 @@ def render(items, titles, config):
                     if "<booklet-toc-stop>" in content:
                         stopped = True
                 else:
-                    if ext in ("c", "cc", "cxx", "h", "hh", "hpp"):
+                    if ext in C_EXTENSIONS:
                         entry["ext"] = "cpp"
                     body.extend(code(entry, width))
             except (ValueError, KeyError) as exc:

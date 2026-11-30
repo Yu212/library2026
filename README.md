@@ -26,7 +26,7 @@ Dockerを使わずにビルドする場合は、Typst 0.15.1、Python、Pygments
 
 見出しは `titles.json` または原稿内の `==HEADER==` と `==CONTENT==` の間の `title:` で指定します。`titles.json` の見出しはプレーンテキストで、対応するコード中の `@` もそのまま印刷されます。コード内に数式を組む場合は原稿側で見出しを指定し、Typstの式を `@...@` で囲みます。
 
-`BEGIN IGNORE` から `END IGNORE` の間は印刷から除かれます。ヘッダーに `nowrap: yes` を指定すると短いコード行の連結を止められます。`toc: stop` を指定すると、その項目以降は本文のみに掲載されます。
+`BEGIN IGNORE` から `END IGNORE` の間は印刷から除かれます。C/C++ の `#pragma`、`#include`、`#define` などは、継続行も含めて原稿の改行を保ちます。ヘッダーに `nowrap: yes` を指定すると、ほかの短いコード行の連結も止められます。`toc: stop` を指定すると、その項目以降は本文のみに掲載されます。
 
 コードの各行の左にある2文字は照合用ハッシュです。`python3 booklet/hash_lines.py < file.cpp` で、入力した行に同じ方式の値を付けられます。テンプレート集の `hash.sh` は入力全体を対象にした6文字のハッシュです。
 

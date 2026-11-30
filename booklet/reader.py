@@ -8,6 +8,15 @@ from pathlib import Path
 
 
 _BREAK_WORDS = ("{", "}", "if", "while", "for", "done")
+C_EXTENSIONS = {"c", "cc", "cpp", "cxx", "h", "hh", "hpp"}
+# コメントは空白、文字列はひとつのトークンとして指令の先頭と末尾を探す。
+_CPP_TOKENS = re.compile(
+    r'(?P<comment>/\*[\s\S]*?(?:\*/|\Z)|//(?:\\[ \t]*\n|[^\n])*)'
+    r'|(?P<splice>\\[ \t]*\n)'
+    r'|(?:u8|[uUL])?R"(?P<delimiter>[^\s()\\]{0,16})\([\s\S]*?\)(?P=delimiter)"'
+    r"""|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'"""
+    r'|\n|%:|\w+|\S'
+)
 _TITLE_SEPARATOR = re.compile(r"[\s_-]")
 _SYMBOLS = re.escape("=<>!?^|&%()[]{},;:*/+-")
 _CPP_SPACES = (
@@ -41,8 +50,6 @@ def _header(lines: list[str]) -> tuple[dict[str, str], list[str]]:
 
 
 def _cpp_spacing(line: str) -> str:
-    if line.startswith("#define"):
-        return line
     code, marker, comment = line.partition("//")
     # 各段階で左右の文字も消費し、文字を共有する候補は同時に処理しない。
     for pattern in _CPP_SPACES:
@@ -71,18 +78,45 @@ def visible_lines(lines):
             yield line
 
 
-def _content(lines: list[str], cpp_spacing: bool, nowrap: bool) -> list[str]:
+def _directive_rows(lines: list[str]) -> set[int]:
+    protected = set()
+    first_token = None
+    start = row = 0
+    for match in _CPP_TOKENS.finditer("\n".join(lines)):
+        token = match[0]
+        if token == "\n":
+            if first_token in ("#", "%:"):
+                protected.update(range(start, row + 1))
+            start = row + 1
+            first_token = None
+        elif first_token is None and match.lastgroup not in ("comment", "splice"):
+            first_token = token
+        row += token.count("\n")
+    if first_token in ("#", "%:"):
+        protected.update(range(start, len(lines)))
+    return protected
+
+
+def _content(lines: list[str], cpp_spacing: bool, nowrap: bool, *, ext: str) -> list[str]:
     result = []
-    for raw in visible_lines("\n".join(lines).strip().splitlines()):
+    lines = list(visible_lines("\n".join(lines).lstrip().split("\n")))
+    protected = _directive_rows(lines) if ext in C_EXTENSIONS else set()
+    can_join = False
+    for row, raw in enumerate(lines):
         line = raw.rstrip()
-        if cpp_spacing:
-            line = _cpp_spacing(line)
+        if row in protected:
+            result.append(line)
+            can_join = False
+            continue
         if not line:
             continue
-        if result and not nowrap and _can_join(result[-1], line):
+        if cpp_spacing:
+            line = _cpp_spacing(line)
+        if can_join and _can_join(result[-1], line):
             result[-1] += line.strip()
         else:
             result.append(line)
+        can_join = not nowrap
     if result:
         result[0] = result[0].lstrip()
         result[-1] = result[-1].rstrip()
@@ -99,7 +133,7 @@ def _line_hash(line: str) -> str:
 
 def _entry(path: Path, root: Path) -> dict:
     try:
-        source = path.read_text(encoding="utf-8")
+        source = path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as exc:
         raise ValueError(f"原稿 {path} を UTF-8 で読み取れません。") from exc
     except OSError as exc:
@@ -118,7 +152,7 @@ def _entry(path: Path, root: Path) -> dict:
     if ext in ("md", "typ"):
         entry["body"] = "\n".join(visible_lines(body))
     else:
-        lines = _content(body, ".cpp" in name and "embed" not in name, bool(options.get("nowrap")))
+        lines = _content(body, ".cpp" in name and "embed" not in name, bool(options.get("nowrap")), ext=ext)
         entry.update(lines=lines, hashes=[_line_hash(line) for line in lines])
     return entry
 
@@ -144,8 +178,8 @@ def statistics(root, limit):
         relative = path.relative_to(root)
         if not path.is_file() or any(part.endswith('ignore') for part in relative.parts):
             continue
-        text = path.read_text(encoding='utf-8').split('==CONTENT==', 1)[-1]
-        lines = _content(text.splitlines(), '.cpp' in path.name, False)
+        text = path.read_text(encoding='utf-8-sig').split('==CONTENT==', 1)[-1]
+        lines = _content(text.splitlines(), '.cpp' in path.name, False, ext=path.suffix[1:].lower())
         sizes[relative.as_posix()] = 2 + sum(1 + (len(line) >= 59) for line in lines)
     total = sum(sizes.values())
     sizes['(TOC)'] = len(sizes) + 3
