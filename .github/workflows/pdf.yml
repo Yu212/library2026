@@ -14,12 +14,14 @@ jobs:
           persist-credentials: false
       - run: make image
       - run: make pdf
+      - name: Install PDF utilities
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - name: Publish PDF
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          pages=$(docker run --rm --network=none -v "$PWD/build:/pdf:ro" library2026-pdf:local pdfinfo /pdf/library.pdf | awk '/^Pages:/ {print $2}')
+          pages=$(pdfinfo build/library.pdf | awk '/^Pages:/ {print $2}')
           test -n "$pages"
           tag="$(TZ=Asia/Tokyo date +%y%m%d_%H%M%S)"
           make --no-print-directory stat > build/stat.txt

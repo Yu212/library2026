@@ -1,6 +1,7 @@
 """カテゴリ別の原稿を読み取り、紙面に載せる行と検算用ハッシュに変換する。"""
 
 import base64
+from collections import Counter
 import hashlib
 import re
 from pathlib import Path
@@ -59,19 +60,20 @@ def _can_join(previous: str, line: str) -> bool:
                 or any(word in line for word in _BREAK_WORDS))
 
 
+def visible_lines(lines):
+    ignoring = False
+    for line in lines:
+        if "BEGIN IGNORE" in line:
+            ignoring = "END IGNORE" not in line
+        elif "END IGNORE" in line:
+            ignoring = False
+        elif not ignoring:
+            yield line
+
+
 def _content(lines: list[str], cpp_spacing: bool, nowrap: bool) -> list[str]:
     result = []
-    ignoring = False
-    for raw in "\n".join(lines).strip().splitlines():
-        if "BEGIN IGNORE" in raw:
-            ignoring = "END IGNORE" not in raw
-            continue
-        if "END IGNORE" in raw:
-            ignoring = False
-            continue
-        if ignoring:
-            continue
-
+    for raw in visible_lines("\n".join(lines).strip().splitlines()):
         line = raw.rstrip()
         if cpp_spacing:
             line = _cpp_spacing(line)
@@ -104,16 +106,21 @@ def _entry(path: Path, root: Path) -> dict:
         raise ValueError(f"原稿 {path} を読み取れません。{exc.strerror}") from exc
     options, body = _header(source.splitlines())
     name = path.name.lower()
-    lines = _content(body, ".cpp" in name and "embed" not in name, bool(options.get("nowrap")))
     ext = path.suffix.lstrip(".").lower()
-    return {
+    entry = {
         "title": options.get("title") or _title(path.stem),
         "path": path.relative_to(root).as_posix(),
         "literal": bool(options.get("literal")),
         "ext": ext,
-        "lines": lines,
-        "hashes": [] if ext in ("tex", "typ") else [_line_hash(line) for line in lines],
+        "markup_title": "title" in options and (ext == "typ" or "$" in options["title"]),
+        "stop_toc": options.get("toc") == "stop",
     }
+    if ext in ("md", "typ"):
+        entry["body"] = "\n".join(visible_lines(body))
+    else:
+        lines = _content(body, ".cpp" in name and "embed" not in name, bool(options.get("nowrap")))
+        entry.update(lines=lines, hashes=[_line_hash(line) for line in lines])
+    return entry
 
 
 def _children(directory: Path) -> list[Path]:
@@ -129,3 +136,22 @@ def sections(root: Path) -> list[tuple[str, list[dict]]]:
         (_title(category.name), [_entry(path, root) for path in _children(category) if path.is_file()])
         for category in _children(root) if category.is_dir()
     ]
+
+
+def statistics(root, limit):
+    sizes = Counter()
+    for path in root.rglob('*'):
+        relative = path.relative_to(root)
+        if not path.is_file() or any(part.endswith('ignore') for part in relative.parts):
+            continue
+        text = path.read_text(encoding='utf-8').split('==CONTENT==', 1)[-1]
+        lines = _content(text.splitlines(), '.cpp' in path.name, False)
+        sizes[relative.as_posix()] = 2 + sum(1 + (len(line) >= 59) for line in lines)
+    total = sum(sizes.values())
+    sizes['(TOC)'] = len(sizes) + 3
+    print(f'{len(sizes)} 項目（目次を含む） / 本文 {total} 行 / 概算 {total / 182:.2f} ページ')
+    percent = 0
+    for name, size in sorted(sizes.items(), key=lambda kv: (kv[1], kv[0]), reverse=True)[:limit]:
+        share = 100 * size / total if total else 0
+        percent += share
+        print(f'{size:5}行  {size / 182:.2f}ページ  {share:.2f}%（累計 {percent:.2f}%）  {name}')

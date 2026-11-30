@@ -1,7 +1,7 @@
 {
   "header": "ICPC Team Reference",
-  "left_margin": "0.5truemm",
-  "right_margin": "0.5truemm",
-  "top_margin": "10truemm",
-  "bottom_margin": "-6truemm"
+  "left_margin": "0.5mm",
+  "right_margin": "0.5mm",
+  "top_margin": "10mm",
+  "bottom_margin": "-6mm"
 }

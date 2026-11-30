@@ -1,114 +1,215 @@
 #!/usr/bin/env python3
-"""競技用の冊子を組版する。"""
+"""A4二段組の冊子を、編集可能なTypstソースとPDFに組む。"""
 import argparse
-from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
+import unicodedata
 
-from format_toc import format_toc
-from reader import sections, _content
-from typeset import render, _literal_text
+from manuscript import markdown
+from reader import sections, statistics
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULTS = dict(header='library', top_margin='15truemm', bottom_margin='5truemm',
-                left_margin='5truemm', right_margin='5truemm')
+DEFAULTS = dict(header="library", top_margin="15mm", bottom_margin="5mm",
+                left_margin="5mm", right_margin="5mm")
+LEXERS = {"cpp": "cpp", "py": "python", "rs": "rust", "sh": "python"}
+
+CODE_CELL = 7.970 * 0.6
+HASH_WIDTH = 10.940
 
 
-def run(args, work):
-    result = subprocess.run(args, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if result.returncode:
-        log = result.stdout.decode('utf-8', 'replace')
-        raise ValueError(log[-9000:])
+def string(value):
+    return json.dumps(value, ensure_ascii=False)
 
 
-def statistics(root, limit):
-    sizes = Counter()
-    for path in root.rglob('*'):
-        relative = path.relative_to(root)
-        if not path.is_file() or any(part.endswith('ignore') for part in relative.parts):
-            continue
-        text = path.read_text(encoding='utf-8').split('==CONTENT==', 1)[-1]
-        lines = _content(text.splitlines(), '.cpp' in path.name, False)
-        sizes[relative.as_posix()] = 2 + sum(1 + (len(line) >= 59) for line in lines)
-    total = sum(sizes.values())
-    sizes['(TOC)'] = len(sizes) + 3
-    print(f'{len(sizes)} 項目（目次を含む） / 本文 {total} 行 / 概算 {total / 182:.2f} ページ')
-    percent = 0
-    for name, size in sorted(sizes.items(), key=lambda kv: (kv[1], kv[0]), reverse=True)[:limit]:
-        share = 100 * size / total if total else 0
-        percent += share
-        print(f'{size:5}行  {size / 182:.2f}ページ  {share:.2f}%（累計 {percent:.2f}%）  {name}')
+def plain(value):
+    return "#text(" + string(value) + ")"
 
 
-def generate(args):
-    if args.stat:
-        statistics(args.src, args.num)
-        return
-    items = sections(args.src)
-    titles = json.loads(args.titles.read_text()) if args.titles.is_file() else {}
-    for _, entries in items:
-        for entry in entries:
-            if entry['ext'] == 'typ':
-                raise ValueError(f"{entry['path']} はTypst原稿です。make typst で組版してください")
-            if entry['path'] in titles:
-                entry['title'] = _literal_text(titles[entry['path']])
-                entry['literal'] = True
-            if entry['ext'] in ('cc', 'c', 'hpp', 'h', 'hh', 'cxx'):
-                entry['ext'] = 'cpp'
-    config = dict(DEFAULTS)
-    if args.config.exists():
-        config.update(json.loads(args.config.read_text()))
-    source = render(items, config)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    if args.tex:
-        args.output.with_suffix('.tex').write_text(source)
-        return
-    toc_cache = args.output.with_suffix('.toc')
-    with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
-        work = Path(tmp).resolve()
-        (work / 'library.tex').write_text(source)
-        toc = work / 'library.toc'
-        initial = args.toc or toc_cache
-        if args.fast and initial.exists():
-            toc.write_text(format_toc(initial.read_text()))
-        env = ['uplatex', '-interaction=nonstopmode', '-halt-on-error', '-file-line-error',
-               '-shell-escape', 'library.tex']
-        for attempt in range(8):
-            before = toc.read_bytes() if toc.exists() else None
-            run(env, work)
-            formatted = format_toc(toc.read_text()).encode()
-            toc.write_bytes(formatted)
-            if before == formatted or (attempt == 0 and args.fast and before is not None):
-                break
+def points(value):
+    match = re.fullmatch(r"(-?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:true)?(mm|cm|in|pt|bp)", value.strip())
+    if not match:
+        raise ValueError(f"対応していない余白です {value}")
+    units = {"mm": 72 / 25.4, "cm": 72 / 2.54, "in": 72, "pt": 72 / 72.27, "bp": 1}
+    return float(match[1]) * units[match[2]]
+
+
+def highlighted(lines, ext):
+    from pygments.lexers import get_lexer_by_name
+    from pygments.styles import get_style_by_name
+
+    if ext not in LEXERS:
+        raise ValueError(f"未対応の原稿形式です .{ext}")
+    lexer = get_lexer_by_name(LEXERS[ext])
+    style = get_style_by_name("vs")
+    result = [[] for _ in lines]
+    row = 0
+    for _, token, value in lexer.get_tokens_unprocessed("\n".join(lines)):
+        color = style.style_for_token(token)["color"]
+        for i, piece in enumerate(value.split("\n")):
+            row += bool(i)
+            if piece:
+                result[row].append((color, piece))
+    return result
+
+
+def char_width(ch):
+    if unicodedata.combining(ch):
+        return 0
+    return 7.372 if unicodedata.east_asian_width(ch) in ("W", "F") else CODE_CELL
+
+
+def segment(color, value, wide):
+    content = plain(value.replace(" ", "\u00a0"))
+    if wide:
+        content = "#jp[" + content + "]"
+    return "#ink(" + string(color) + ")[" + content + "]" if color else content
+
+
+def wrap_code(parts, width, label):
+    chars = []
+    for color, part in parts:
+        for ch in part:
+            if ch == "\t":
+                chars.extend([(color, " ")] * (2 - len(chars) % 2))
+            else:
+                chars.append((color, ch))
+    indent = 0
+    while indent < len(chars) and chars[indent][1] == " ":
+        indent += 1
+    start = 0
+    while start < len(chars):
+        continued = start > 0
+        offset = min((4 + indent) * CODE_CELL, width / 2) if continued else HASH_WIDTH
+        end = start
+        used = 0
+        while end < len(chars) and used + char_width(chars[end][1]) <= width - offset:
+            used += char_width(chars[end][1])
+            end += 1
+        if end < len(chars):
+            while end > start + 1 and used > width - offset - CODE_CELL:
+                end -= 1
+                used -= char_width(chars[end][1])
+        end = max(end, start + 1)
+        runs = []
+        for color, ch in chars[start:end]:
+            wide = unicodedata.east_asian_width(ch) in ("W", "F")
+            if runs and (color, wide) == runs[-1][:2]:
+                runs[-1][2].append(ch)
+            else:
+                runs.append((color, wide, [ch]))
+        body = "".join(segment(color, "".join(value), wide) for color, wide, value in runs)
+        yield (f"#code-row({string(label if not continued else '')}, {offset:.3f}pt, "
+               f"{str(continued).lower()}, {str(end < len(chars)).lower()})[{body}]")
+        start = end
+
+
+def code(entry, width):
+    out = ["#rule(sticky: true)"]
+    for label, line, parts in zip(entry["hashes"], entry["lines"], highlighted(entry["lines"], entry["ext"])):
+        if not entry["literal"] and re.search(r"@[^@]+@", line):
+            # Inline typeset fragments retain the hash of the original input.
+            pieces = re.split(r"(@[^@]+@)", line)
+            content = "".join(p[1:-1] if p.startswith("@") and p.endswith("@")
+                              else plain(p.expandtabs(2).replace(" ", "\u00a0")) for p in pieces)
+            out.append(f'#block(above: 0pt, below: 0pt)[#box(width: {HASH_WIDTH}pt)[#text(size: 6.077pt, {string(label)})]{content}]')
         else:
-            raise ValueError('目次のページ番号が収束しません')
-        run(['dvipdfmx', '-o', 'library.pdf', 'library.dvi'], work)
-        os.replace(work / 'library.pdf', args.output)
-        os.replace(toc, toc_cache)
-    print(args.output)
+            out.extend(wrap_code(parts, width, label))
+    return out + ["#rule()"]
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--src', type=Path, default=ROOT / 'src')
-    p.add_argument('--config', type=Path, default=ROOT / 'config.json')
-    p.add_argument('--titles', type=Path, default=ROOT / 'titles.json')
-    p.add_argument('--output', type=Path, default=ROOT / 'build/library.pdf')
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument('--fast', action='store_true', help='保存済みの目次で1回だけ組版する')
-    mode.add_argument('--stat', action='store_true')
-    mode.add_argument('--tex', action='store_true', help='組版ソースを出力する')
-    p.add_argument('--toc', type=Path, help='簡易ビルドで使う目次')
-    p.add_argument('--num', type=int, default=25)
-    args = p.parse_args()
+def render(items, titles, config):
+    dims = {edge: points(config[edge + "_margin"]) for edge in ("left", "right", "top", "bottom")}
+    width = (210 * 72 / 25.4 - dims["left"] - dims["right"] - .996) / 2
+    if width < 4 * CODE_CELL:
+        raise ValueError("余白が広すぎてコードを組めません")
+    out = [f"#let {edge}-margin = {value:.5f}pt" for edge, value in dims.items()]
+    header = config["header"]
+    out.append("#let header-text = [" + (header if "$" in header else plain(header)) + "]")
+    out.append(Path(__file__).with_name("layout.typ").read_text())
+    toc, body = [], []
+    stopped = False
+    for n, (name, entries) in enumerate(items, 1):
+        chapter = plain(name)
+        show = not stopped and (n != 1 or name.lower() != "top")
+        if show:
+            toc.append(f'#chapter-toc("{n}", [{chapter}], <chapter-{n}>)')
+        body.append(f'#heading(level: 1)[{n}#h(1em){chapter}] <chapter-{n}>')
+        toc_items = []
+        for i, entry in enumerate(entries, 1):
+            path = entry["path"]
+            literal = path in titles
+            entry["literal"] |= literal
+            title = titles.get(path, entry["title"])
+            if literal or not entry["markup_title"]:
+                title = plain(title)
+            anchor = f"item-{n}-{i}"
+            if entry["stop_toc"]:
+                stopped = True
+            if show and not stopped:
+                toc_items.append(f"#toc-item([{title}], <{anchor}>)")
+            body.append(f"#heading(level: 2)[{n}.{i}#h(1em){title}] <{anchor}>")
+            ext = entry["ext"]
+            try:
+                if ext in ("md", "typ"):
+                    content = markdown(entry["body"]) if ext == "md" else entry["body"]
+                    body.append("#prose[\n" + content + "\n]")
+                    if "<booklet-toc-stop>" in content:
+                        stopped = True
+                else:
+                    if ext in ("c", "cc", "cxx", "h", "hh", "hpp"):
+                        entry["ext"] = "cpp"
+                    body.extend(code(entry, width))
+            except (ValueError, KeyError) as exc:
+                raise ValueError(f"{path}: {exc}") from exc
+        if toc_items:
+            toc.append("#entry-list[" + " / ".join(toc_items) + "]")
+    return "\n".join(out + toc + ["#v(8pt)"] + body) + "\n"
+
+
+def main(read_sections=sections):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--src", type=Path, default=ROOT / "src")
+    parser.add_argument("--titles", type=Path, default=ROOT / "titles.json")
+    parser.add_argument("--config", type=Path, default=ROOT / "config.json")
+    parser.add_argument("--output", type=Path, default=ROOT / "build/library.pdf")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--source-only", action="store_true")
+    mode.add_argument("--stat", action="store_true")
+    parser.add_argument("--num", type=int, default=25, help="分量順に表示する原稿数")
+    parser.add_argument("--font-path", type=Path, action="append", default=[])
+    args = parser.parse_args()
+    if args.output.suffix != ".pdf" and not (args.source_only and args.output.suffix == ".typ"):
+        parser.error("出力は .pdf を指定してください。--source-only では .typ も使用できます")
     try:
-        generate(args)
-    except (OSError, ValueError, KeyError) as e:
-        p.exit(1, f'{e}\n')
+        if args.stat:
+            statistics(args.src, args.num)
+            return
+        config = dict(DEFAULTS)
+        if args.config.is_file():
+            config.update(json.loads(args.config.read_text()))
+        titles = json.loads(args.titles.read_text()) if args.titles.is_file() else {}
+        source = render(read_sections(args.src), titles, config)
+        output = args.output.resolve()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+            tmp = Path(directory)
+            typ = tmp / "booklet.typ"
+            typ.write_text(source, encoding="utf-8")
+            if not args.source_only:
+                command = ["typst", "compile"]
+                for path in args.font_path:
+                    command.extend(["--font-path", str(path)])
+                subprocess.run(command + [str(typ), str(tmp / "booklet.pdf")], check=True)
+                os.replace(tmp / "booklet.pdf", output)
+            os.replace(typ, output.with_suffix(".typ"))
+        print(output.with_suffix(".typ") if args.source_only else output)
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
