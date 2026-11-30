@@ -167,7 +167,7 @@ def render(items, titles, config):
                 raise ValueError(f"{path}: {exc}") from exc
         if toc_items:
             toc.append("#entry-list[" + " / ".join(toc_items) + "]")
-    return "\n".join(out + toc + ["#v(8pt)"] + body) + "\n"
+    return "\n".join(out + toc + body) + "\n"
 
 
 def main(read_sections=sections):
