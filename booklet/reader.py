@@ -1,0 +1,131 @@
+"""カテゴリ別の原稿を読み取り、紙面に載せる行と検算用ハッシュに変換する。"""
+
+import base64
+import hashlib
+import re
+from pathlib import Path
+
+
+_BREAK_WORDS = ("{", "}", "if", "while", "for", "done")
+_TITLE_SEPARATOR = re.compile(r"[\s_-]")
+_SYMBOLS = re.escape("=<>!?^|&%()[]{},;:*/+-")
+_CPP_SPACES = (
+    re.compile(rf"(?<!//)(\w) ([{_SYMBOLS}])"),
+    re.compile(rf"(?<!//)([{_SYMBOLS}]) (\w)"),
+    re.compile(rf"([{_SYMBOLS}]) ([{_SYMBOLS}])"),
+)
+_METADATA = re.compile(r"^\s*(?://+|/\*+|\*+|#+|%+|--+)?\s*([\w-]+)\s*:\s*(.*?)\s*$")
+
+
+def _title(name: str) -> str:
+    words = _TITLE_SEPARATOR.split(name.lower())
+    if words[0].isdigit():
+        words = words[1:]
+    return " ".join(words)
+
+
+def _header(lines: list[str]) -> tuple[dict[str, str], list[str]]:
+    start = next((i for i, line in enumerate(lines) if "==HEADER==" in line), None)
+    if start is None:
+        return {}, lines
+    end = next((i for i in range(start + 1, len(lines)) if "==CONTENT==" in lines[i]), None)
+    if end is None:
+        return {}, lines
+    options = {}
+    for line in lines[start + 1:end]:
+        match = _METADATA.fullmatch(line.rstrip().removesuffix("*/").rstrip())
+        if match:
+            options[match[1].lower()] = match[2].strip()
+    return options, lines[end + 1:]
+
+
+def _cpp_spacing(line: str) -> str:
+    if line.startswith("#define"):
+        return line
+    code, marker, comment = line.partition("//")
+    # 各段階で左右の文字も消費し、文字を共有する候補は同時に処理しない。
+    for pattern in _CPP_SPACES:
+        code = pattern.sub(r"\1\2", code)
+    return code + marker + comment
+
+
+def _can_join(previous: str, line: str) -> bool:
+    before_comment = line.partition("//")[0].strip()
+    if re.fullmatch(r"[ }]*}[ }]*", previous) and all(ch in "}; \t" for ch in before_comment):
+        return True
+    if "//" in previous or len(previous) + len(line.strip()) > 59:
+        return False
+    return not (any(word in previous for word in _BREAK_WORDS)
+                or any(word in line for word in _BREAK_WORDS))
+
+
+def _content(lines: list[str], cpp_spacing: bool, nowrap: bool) -> list[str]:
+    result = []
+    ignoring = False
+    for raw in "\n".join(lines).strip().splitlines():
+        if "BEGIN IGNORE" in raw:
+            ignoring = "END IGNORE" not in raw
+            continue
+        if "END IGNORE" in raw:
+            ignoring = False
+            continue
+        if ignoring:
+            continue
+
+        line = raw.rstrip()
+        if cpp_spacing:
+            line = _cpp_spacing(line)
+        if not line:
+            continue
+        if result and not nowrap and _can_join(result[-1], line):
+            result[-1] += line.strip()
+        else:
+            result.append(line)
+    if result:
+        result[0] = result[0].lstrip()
+        result[-1] = result[-1].rstrip()
+    return result
+
+
+def _line_hash(line: str) -> str:
+    if "# chmod" in line:
+        line = line.partition("#")[0]
+    code = line.partition("//")[0].replace(" ", "") + "\n"
+    digest = hashlib.md5(code.encode("utf-8")).digest()
+    return base64.b64encode(digest).decode("ascii")[:2]
+
+
+def _entry(path: Path, root: Path) -> dict:
+    try:
+        source = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"原稿 {path} を UTF-8 で読み取れません。") from exc
+    except OSError as exc:
+        raise ValueError(f"原稿 {path} を読み取れません。{exc.strerror}") from exc
+    options, body = _header(source.splitlines())
+    name = path.name.lower()
+    lines = _content(body, ".cpp" in name and "embed" not in name, bool(options.get("nowrap")))
+    ext = path.suffix.lstrip(".").lower()
+    return {
+        "title": options.get("title") or _title(path.stem),
+        "path": path.relative_to(root).as_posix(),
+        "literal": bool(options.get("literal")),
+        "ext": ext,
+        "lines": lines,
+        "hashes": [] if ext == "tex" else [_line_hash(line) for line in lines],
+    }
+
+
+def _children(directory: Path) -> list[Path]:
+    try:
+        return sorted(path for path in directory.iterdir() if not path.name.endswith("ignore"))
+    except OSError as exc:
+        raise ValueError(f"入力ディレクトリ {directory} の一覧を読み取れません。{exc.strerror}") from exc
+
+
+def sections(root: Path) -> list[tuple[str, list[dict]]]:
+    """root 直下のカテゴリと、その直下にある各原稿をファイル名順で返す。"""
+    return [
+        (_title(category.name), [_entry(path, root) for path in _children(category) if path.is_file()])
+        for category in _children(root) if category.is_dir()
+    ]

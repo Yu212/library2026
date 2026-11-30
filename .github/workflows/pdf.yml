@@ -1,0 +1,27 @@
+name: Build booklet
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  booklet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: make image
+      - run: make pdf
+      - name: Publish PDF
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          pages=$(docker run --rm --network=none -v "$PWD/build:/pdf:ro" library2026-pdf:local pdfinfo /pdf/library.pdf | awk '/^Pages:/ {print $2}')
+          test -n "$pages"
+          tag="$(TZ=Asia/Tokyo date +%y%m%d_%H%M%S)"
+          make --no-print-directory stat > build/stat.txt
+          gh release create "$tag" build/library.pdf --target "$GITHUB_SHA" \
+            --title "$(git log -1 --format=%s) ($pages pages)" --notes-file build/stat.txt
